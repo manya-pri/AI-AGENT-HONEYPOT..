@@ -1,0 +1,6 @@
+{
+  "name": "HoneyTrap",
+  "description": "A decoy login layer that records every intrusion attempt with live user and admin location mapping, blocks attackers, and scores session risk.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

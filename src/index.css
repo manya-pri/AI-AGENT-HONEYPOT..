@@ -1,0 +1,39 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #181614;
+    color: #f5efe6;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.honeycomb-bg {
+  background-color: #181614;
+  background-image:
+    radial-gradient(circle at 18% 15%, rgba(234, 179, 8, 0.08), transparent 45%),
+    radial-gradient(circle at 82% 80%, rgba(234, 179, 8, 0.05), transparent 45%),
+    linear-gradient(rgba(255, 240, 220, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 240, 220, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
