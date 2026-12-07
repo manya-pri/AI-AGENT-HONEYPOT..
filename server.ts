@@ -56,9 +56,10 @@ interface PersistedState {
   blockedIps: Record<string, string>;
   documents: StoredDocument[];
   documentAccess: DocumentAccessEvent[];
+  students: AccountRecord[];
 }
 
-const ACCOUNTS: AccountRecord[] = [
+const DEFAULT_STUDENTS: AccountRecord[] = [
   {
     slNo: 1,
     name: 'manyashree mk',
@@ -119,17 +120,18 @@ const ACCOUNTS: AccountRecord[] = [
     team: 'HoneyNet Ops',
     project: 'Document Canary Token Monitoring',
   },
-  {
-    slNo: 0,
-    name: 'shalini kv',
-    usernameNorm: 'shalini kv',
-    password: 'SHAMITHA',
-    role: 'admin',
-    sapId: 'ADMIN-01',
-    team: 'Security Operations',
-    project: 'HoneyTrap Admin Console',
-  },
 ];
+
+const ADMIN_ACCOUNT: AccountRecord = {
+  slNo: 0,
+  name: 'shalini kv',
+  usernameNorm: 'shalini kv',
+  password: 'SHAMITHA',
+  role: 'admin',
+  sapId: 'ADMIN-01',
+  team: 'Security Operations',
+  project: 'HoneyTrap Admin Console',
+};
 
 function createDefaultDocuments(): StoredDocument[] {
   const briefText =
@@ -165,7 +167,7 @@ function createDefaultDocuments(): StoredDocument[] {
 function loadState(): PersistedState {
   try {
     if (fs.existsSync(DATA_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) as PersistedState;
+      const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) as Partial<PersistedState>;
       return {
         attempts: Array.isArray(parsed.attempts) ? parsed.attempts : [],
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
@@ -176,6 +178,10 @@ function loadState(): PersistedState {
             ? parsed.documents
             : createDefaultDocuments(),
         documentAccess: Array.isArray(parsed.documentAccess) ? parsed.documentAccess : [],
+        students:
+          Array.isArray(parsed.students) && parsed.students.length > 0
+            ? parsed.students
+            : [...DEFAULT_STUDENTS],
       };
     }
   } catch (err) {
@@ -188,6 +194,7 @@ function loadState(): PersistedState {
     blockedIps: {},
     documents: createDefaultDocuments(),
     documentAccess: [],
+    students: [...DEFAULT_STUDENTS],
   };
 }
 
@@ -206,13 +213,24 @@ function normalizeUsername(input: string): string {
 }
 
 function getClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim().length > 0) {
-    return xff.split(',')[0].trim();
+  const candidates = [
+    req.headers['cf-connecting-ip'],
+    req.headers['true-client-ip'],
+    req.headers['x-real-ip'],
+    req.headers['x-forwarded-for'],
+  ];
+  for (const header of candidates) {
+    if (typeof header === 'string' && header.trim().length > 0) {
+      const first = header.split(',')[0].trim().replace(/^::ffff:/, '');
+      if (first) return first;
+    }
   }
-  const realIp = req.headers['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim().length > 0) {
-    return realIp.trim();
+  const forwarded = req.headers['forwarded'];
+  if (typeof forwarded === 'string') {
+    const match = /for="?([^;,"\s]+)"?/i.exec(forwarded);
+    if (match?.[1]) {
+      return match[1].replace(/^\[|\]$/g, '').replace(/^::ffff:/, '');
+    }
   }
   const addr = req.socket.remoteAddress || '127.0.0.1';
   return addr.replace(/^::ffff:/, '');
@@ -228,44 +246,114 @@ function isPrivateOrLocalIp(ip: string): boolean {
   );
 }
 
-async function resolveIpGeolocation(ip: string): Promise<GeoLocationData> {
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 3500): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const targetUrl = isPrivateOrLocalIp(ip)
-      ? 'https://ipapi.co/json/'
-      : `https://ipapi.co/${encodeURIComponent(ip)}/json/`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(targetUrl, {
+    const res = await fetch(url, {
       signal: controller.signal,
       headers: {'User-Agent': 'HoneyTrap-Sentinel/1.0'},
     });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = (await res.json()) as {
-        latitude?: number;
-        longitude?: number;
-        city?: string;
-        region?: string;
-        country_name?: string;
-        error?: boolean;
-      };
-      if (!data.error && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
-        const city = data.city || data.region || null;
-        const country = data.country_name || null;
-        return {
-          latitude: data.latitude,
-          longitude: data.longitude,
-          accuracy: 5000,
-          city,
-          country,
-          formattedAddress: [city, country].filter(Boolean).join(', ') || null,
-          source: 'ip',
-        };
-      }
-    }
+    if (!res.ok) return null;
+    return (await res.json()) as T;
   } catch {
-    // Fall through to unavailable
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function resolveIpGeolocation(ip: string): Promise<GeoLocationData> {
+  const useSelf = isPrivateOrLocalIp(ip);
+
+  // Provider 1: ipwho.is
+  const ipwhoUrl = useSelf
+    ? 'https://ipwho.is/'
+    : `https://ipwho.is/${encodeURIComponent(ip)}`;
+  const ipwho = await fetchJsonWithTimeout<{
+    success?: boolean;
+    latitude?: number;
+    longitude?: number;
+    city?: string;
+    region?: string;
+    country?: string;
+  }>(ipwhoUrl);
+  if (
+    ipwho?.success !== false &&
+    typeof ipwho?.latitude === 'number' &&
+    typeof ipwho?.longitude === 'number'
+  ) {
+    const city = ipwho.city || ipwho.region || null;
+    const country = ipwho.country || null;
+    return {
+      latitude: ipwho.latitude,
+      longitude: ipwho.longitude,
+      accuracy: 5000,
+      city,
+      country,
+      formattedAddress: [city, country].filter(Boolean).join(', ') || null,
+      source: 'ip',
+    };
+  }
+
+  // Provider 2: get.geojs.io
+  const geojsUrl = useSelf
+    ? 'https://get.geojs.io/v1/ip/geo.json'
+    : `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`;
+  const geojs = await fetchJsonWithTimeout<{
+    latitude?: string | number;
+    longitude?: string | number;
+    city?: string;
+    region?: string;
+    country?: string;
+  }>(geojsUrl);
+  const gLat = geojs ? Number(geojs.latitude) : NaN;
+  const gLng = geojs ? Number(geojs.longitude) : NaN;
+  if (Number.isFinite(gLat) && Number.isFinite(gLng)) {
+    const city = geojs?.city || geojs?.region || null;
+    const country = geojs?.country || null;
+    return {
+      latitude: gLat,
+      longitude: gLng,
+      accuracy: 5000,
+      city,
+      country,
+      formattedAddress: [city, country].filter(Boolean).join(', ') || null,
+      source: 'ip',
+    };
+  }
+
+  // Provider 3: ipapi.co
+  const ipapiUrl = useSelf
+    ? 'https://ipapi.co/json/'
+    : `https://ipapi.co/${encodeURIComponent(ip)}/json/`;
+  const ipapi = await fetchJsonWithTimeout<{
+    latitude?: number;
+    longitude?: number;
+    city?: string;
+    region?: string;
+    country_name?: string;
+    error?: boolean;
+  }>(ipapiUrl);
+  if (
+    ipapi &&
+    !ipapi.error &&
+    typeof ipapi.latitude === 'number' &&
+    typeof ipapi.longitude === 'number'
+  ) {
+    const city = ipapi.city || ipapi.region || null;
+    const country = ipapi.country_name || null;
+    return {
+      latitude: ipapi.latitude,
+      longitude: ipapi.longitude,
+      accuracy: 5000,
+      city,
+      country,
+      formattedAddress: [city, country].filter(Boolean).join(', ') || null,
+      source: 'ip',
+    };
+  }
+
   return {
     latitude: null,
     longitude: null,
@@ -341,59 +429,70 @@ async function reverseGeocodeServer(
         } else if (response.ok && payload.results && payload.results.length > 0) {
           const top = payload.results[0];
           const {city, country} = extractCityCountryFromAddressComponents(top.addressComponents);
-          return {
-            city,
-            country,
-            formattedAddress: top.formattedAddress ?? null,
-            quotaExceeded: false,
-          };
+          if (city || country || top.formattedAddress) {
+            return {
+              city,
+              country,
+              formattedAddress: top.formattedAddress ?? null,
+              quotaExceeded: false,
+            };
+          }
         }
       }
     } catch {
-      // Fall through to OpenStreetMap Nominatim backup
+      // Fall through to backup providers
     }
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const nomRes = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`,
-      {
-        signal: controller.signal,
-        headers: {'User-Agent': 'HoneyTrap-Sentinel/1.0'},
-      },
-    );
-    clearTimeout(timer);
-    if (nomRes.ok) {
-      const nom = (await nomRes.json()) as {
-        display_name?: string;
-        address?: {
-          city?: string;
-          town?: string;
-          village?: string;
-          state_district?: string;
-          state?: string;
-          country?: string;
-        };
-      };
-      const city =
-        nom.address?.city ||
-        nom.address?.town ||
-        nom.address?.village ||
-        nom.address?.state_district ||
-        nom.address?.state ||
-        null;
-      const country = nom.address?.country || null;
-      return {
-        city,
-        country,
-        formattedAddress: nom.display_name ?? null,
-        quotaExceeded,
-      };
-    }
-  } catch {
-    // Ignore backup error
+  // Backup 1: BigDataCloud
+  const bdc = await fetchJsonWithTimeout<{
+    city?: string;
+    locality?: string;
+    principalSubdivision?: string;
+    countryName?: string;
+  }>(
+    `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lng)}&localityLanguage=en`,
+  );
+  if (bdc && (bdc.city || bdc.locality || bdc.countryName)) {
+    const city = bdc.city || bdc.locality || bdc.principalSubdivision || null;
+    const country = bdc.countryName || null;
+    return {
+      city,
+      country,
+      formattedAddress: [city, bdc.principalSubdivision, country].filter(Boolean).join(', ') || null,
+      quotaExceeded,
+    };
+  }
+
+  // Backup 2: OpenStreetMap Nominatim
+  const nom = await fetchJsonWithTimeout<{
+    display_name?: string;
+    address?: {
+      city?: string;
+      town?: string;
+      village?: string;
+      state_district?: string;
+      state?: string;
+      country?: string;
+    };
+  }>(
+    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`,
+  );
+  if (nom) {
+    const city =
+      nom.address?.city ||
+      nom.address?.town ||
+      nom.address?.village ||
+      nom.address?.state_district ||
+      nom.address?.state ||
+      null;
+    const country = nom.address?.country || null;
+    return {
+      city,
+      country,
+      formattedAddress: nom.display_name ?? null,
+      quotaExceeded,
+    };
   }
 
   return {city: null, country: null, formattedAddress: null, quotaExceeded};
@@ -575,9 +674,31 @@ async function startServer() {
       geo = await resolveIpGeolocation(ip);
     }
 
-    const account = ACCOUNTS.find((a) => a.usernameNorm === usernameNorm);
-    const knownAccount = Boolean(account);
+    let account = [ADMIN_ACCOUNT, ...state.students].find((a) => a.usernameNorm === usernameNorm);
     const portalMismatch = Boolean(account && account.role !== portal);
+
+    const isStudentUniversalLogin =
+      portal === 'student' &&
+      usernameNorm.length >= 2 &&
+      usernameNorm !== ADMIN_ACCOUNT.usernameNorm &&
+      password === '123456789';
+
+    if (!account && isStudentUniversalLogin) {
+      const nextSl = state.students.length + 1;
+      account = {
+        slNo: nextSl,
+        name: rawUsername,
+        usernameNorm,
+        password: '123456789',
+        role: 'student',
+        sapId: `STU-${String(500112040 + nextSl)}`,
+        team: 'Registered Student',
+        project: 'HoneyTrap Monitored Account',
+      };
+      state.students.push(account);
+    }
+
+    const knownAccount = Boolean(account);
 
     const recentWindowMs = BLOCK_DURATION_MS;
     const cutoff = Date.now() - recentWindowMs;
@@ -640,7 +761,9 @@ async function startServer() {
     }
 
     const validCredentials =
-      Boolean(account) && account!.role === portal && account!.password === password;
+      Boolean(account) &&
+      account!.role === portal &&
+      (portal === 'student' ? password === '123456789' : account!.password === password);
 
     if (!validCredentials) {
       const nextFailures = priorFailuresForUser + 1;
@@ -792,7 +915,7 @@ async function startServer() {
 
   app.get('/api/student/overview', requireSession('student'), (req, res) => {
     const session = (req as Request & {activeSession: UserSession}).activeSession;
-    const account = ACCOUNTS.find((a) => a.usernameNorm === session.usernameNorm);
+    const account = state.students.find((a) => a.usernameNorm === session.usernameNorm);
 
     const priorSuccesses = state.sessions.filter(
       (s) => s.usernameNorm === session.usernameNorm && s.id !== session.id,
@@ -847,7 +970,7 @@ async function startServer() {
       success: state.attempts.filter((a) => a.result === 'success').length,
     };
 
-    const decoy: DecoyAccountRow[] = ACCOUNTS.filter((a) => a.role === 'student').map((a) => {
+    const decoy: DecoyAccountRow[] = state.students.map((a) => {
       const userAttempts = state.attempts.filter((att) => att.usernameNorm === a.usernameNorm);
       return {
         slNo: a.slNo,

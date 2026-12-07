@@ -1,9 +1,11 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   APILoadingStatus,
   AdvancedMarker,
   InfoWindow,
   Map as GoogleMap,
+  type MapCameraChangedEvent,
+  type MapCameraProps,
   Pin,
   useApiLoadingStatus,
   useAdvancedMarkerRef,
@@ -40,24 +42,40 @@ const PIN_STYLES: Record<RiskLevel, {bg: string; border: string; glyph: string}>
   low: {bg: '#16A34A', border: '#14532D', glyph: '#F0FDF4'},
 };
 
-function BoundsFitter({pointsKey, points}: {pointsKey: string; points: MapMarkerPoint[]}) {
+function CameraSync({
+  pointsKey,
+  points,
+  onCameraUpdate,
+}: {
+  pointsKey: string;
+  points: MapMarkerPoint[];
+  onCameraUpdate: (next: MapCameraProps) => void;
+}) {
   const map = useMap();
+  const lastAppliedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!map || points.length === 0) return;
+    if (points.length === 0) return;
+    if (lastAppliedKeyRef.current === pointsKey && map) return;
 
     if (points.length === 1) {
-      map.setCenter({lat: points[0].lat, lng: points[0].lng});
-      map.setZoom(13);
+      lastAppliedKeyRef.current = pointsKey;
+      onCameraUpdate({
+        center: {lat: points[0].lat, lng: points[0].lng},
+        zoom: 13,
+      });
       return;
     }
 
-    const bounds = new google.maps.LatLngBounds();
-    for (const pt of points) {
-      bounds.extend({lat: pt.lat, lng: pt.lng});
+    if (map && typeof google !== 'undefined' && google.maps?.LatLngBounds) {
+      lastAppliedKeyRef.current = pointsKey;
+      const bounds = new google.maps.LatLngBounds();
+      for (const pt of points) {
+        bounds.extend({lat: pt.lat, lng: pt.lng});
+      }
+      map.fitBounds(bounds, 56);
     }
-    map.fitBounds(bounds, 52);
-  }, [map, pointsKey, points]);
+  }, [map, pointsKey, points, onCameraUpdate]);
 
   return null;
 }
@@ -124,24 +142,26 @@ export function LocationMap({
   points,
   heightClass = 'h-80',
   emptyMessage = 'No login location recorded yet.',
-  defaultZoom = 12,
+  defaultZoom = 2,
   hasMapsKey,
   quotaExceeded,
 }: LocationMapProps) {
   const apiStatus = useApiLoadingStatus();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [cameraProps, setCameraProps] = useState<MapCameraProps>(() =>
+    points.length > 0
+      ? {center: {lat: points[0].lat, lng: points[0].lng}, zoom: 13}
+      : {center: {lat: 20, lng: 0}, zoom: defaultZoom},
+  );
 
   const pointsKey = useMemo(
     () => points.map((p) => `${p.key}:${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|'),
     [points],
   );
 
-  const defaultCenter = useMemo(() => {
-    if (points.length > 0) {
-      return {lat: points[0].lat, lng: points[0].lng};
-    }
-    return {lat: 12.9716, lng: 77.5946};
-  }, [points]);
+  const handleCameraChanged = useCallback((ev: MapCameraChangedEvent) => {
+    setCameraProps(ev.detail);
+  }, []);
 
   const mapUnavailable =
     !hasMapsKey ||
@@ -187,14 +207,14 @@ export function LocationMap({
     <div className={`relative overflow-hidden rounded-md border border-[#FFF0DC]/10 ${heightClass}`}>
       <GoogleMap
         mapId="DEMO_MAP_ID"
-        defaultCenter={defaultCenter}
-        defaultZoom={points.length === 1 ? 13 : defaultZoom}
+        {...cameraProps}
+        onCameraChanged={handleCameraChanged}
         gestureHandling="greedy"
         colorScheme="DARK"
         internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
         style={{width: '100%', height: '100%'}}
       >
-        <BoundsFitter pointsKey={pointsKey} points={points} />
+        <CameraSync pointsKey={pointsKey} points={points} onCameraUpdate={setCameraProps} />
         {points.map((pt) => (
           <InteractiveMarker
             key={pt.key}

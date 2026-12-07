@@ -221,13 +221,25 @@ export function AdminDashboard({
 
     // Build combined markers for all sessions and IP attempts with coordinates
     const points: MapMarkerPoint[] = [];
+    const coordSeenCounts: Record<string, number> = {};
+
+    const addOffsetPoint = (baseLat: number, baseLng: number, pt: Omit<MapMarkerPoint, 'lat' | 'lng'>) => {
+      const coordKey = `${baseLat.toFixed(4)},${baseLng.toFixed(4)}`;
+      const idx = coordSeenCounts[coordKey] ?? 0;
+      coordSeenCounts[coordKey] = idx + 1;
+      const angle = idx * 1.1;
+      const radius = idx === 0 ? 0 : 0.0005 * Math.ceil(idx / 4);
+      points.push({
+        ...pt,
+        lat: baseLat + Math.sin(angle) * radius,
+        lng: baseLng + Math.cos(angle) * radius,
+      });
+    };
 
     for (const sess of data.sessions) {
       if (sess.latitude !== null && sess.longitude !== null) {
-        points.push({
+        addOffsetPoint(sess.latitude, sess.longitude, {
           key: `sess-${sess.id}`,
-          lat: sess.latitude,
-          lng: sess.longitude,
           title: `${sess.displayName} (${sess.role})`,
           subtitle: `${formatPlace(sess.city, sess.country)} · ${sess.endedAt ? 'Ended session' : 'Active session'}`,
           lines: [
@@ -241,13 +253,11 @@ export function AdminDashboard({
       }
     }
 
-    // Also include failed/blocked attempt pins if not already covered by a session at identical coords
+    // Also include failed/blocked attempt pins
     for (const ipRow of ips) {
       if (ipRow.latitude !== null && ipRow.longitude !== null && ipRow.failures > 0) {
-        points.push({
+        addOffsetPoint(ipRow.latitude, ipRow.longitude, {
           key: `ip-${ipRow.ip}`,
-          lat: ipRow.latitude + 0.0004,
-          lng: ipRow.longitude + 0.0004,
           title: `${ipRow.ip} — ${formatPlace(ipRow.city, ipRow.country)}`,
           subtitle: ipRow.prediction,
           lines: [

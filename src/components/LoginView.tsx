@@ -72,7 +72,9 @@ export function LoginView({
       let currentLocation = location;
       if (
         consentEnabled &&
-        (currentLocation.latitude === null || currentLocation.longitude === null)
+        (geoStatus === 'locating' ||
+          currentLocation.latitude === null ||
+          currentLocation.longitude === null)
       ) {
         currentLocation = await onRefreshLocation();
       }
@@ -178,7 +180,7 @@ export function LoginView({
                   className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#FFF0DC]/15 bg-[#181614] px-2.5 py-1 text-xs text-[#F5EFE6] transition-colors hover:bg-[#2C2824] disabled:opacity-40"
                 >
                   <RefreshCw className={`size-3 ${geoStatus === 'locating' ? 'animate-spin' : ''}`} />
-                  Refresh
+                  {geoStatus === 'ip-fallback' ? 'Retry GPS' : 'Refresh'}
                 </button>
               </div>
             </div>
@@ -301,7 +303,7 @@ export function LoginView({
               {geoStatus === 'locating'
                 ? 'Acquiring coordinates…'
                 : location.latitude !== null
-                  ? `${placeText} · ${formatCoords(location.latitude, location.longitude)} (${location.source.toUpperCase()})`
+                  ? `${placeText} · ${formatCoords(location.latitude, location.longitude)} (${location.source === 'gps' ? `GPS ±${location.accuracy ?? 0}m` : 'IP'})`
                   : geoErrorNote || 'Location unavailable'}
             </p>
             {geoErrorNote && location.latitude !== null ? (
